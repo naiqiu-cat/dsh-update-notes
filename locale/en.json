@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Version details",
+    "description": "Adds a Version details action at the sidebar foot when DSH offers an update. The dialog shows that version's release notes from the official GitHub releases, and lists the versions in between when the offered version is several releases ahead."
+  }
+}
