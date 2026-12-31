@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
       prerelease: '预发布',
       published: '发布于 {date}',
       loading: '正在获取版本说明…',
+      refreshing: '正在刷新…',
       errorTitle: '没能获取版本说明',
       errorRate: 'GitHub API 请求次数已达上限，请稍后再试。',
       errorNetwork: '无法连接 GitHub，请检查网络或代理。',
@@ -64,6 +65,7 @@ window.__ModuleLoader__.load({
       prerelease: 'Pre-release',
       published: 'Published {date}',
       loading: 'Loading release notes…',
+      refreshing: 'Refreshing…',
       errorTitle: 'Could not load release notes',
       errorRate: 'GitHub API rate limit reached. Try again later.',
       errorNetwork: 'Could not reach GitHub. Check your network or proxy.',
@@ -371,6 +373,29 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const NAVIGATION_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'])
+
+    /**
+     * Focus an automatic target (dialog open, focus return on close) without the outline.
+     * Keyboard navigation or blur ends the suppression, matching the host's own modal layer.
+     */
+    function focusWithoutRing(element) {
+      if (!element || typeof element.focus !== 'function') return
+      const stop = () => {
+        element.removeAttribute('data-dun-automatic-focus')
+        element.removeEventListener('blur', stop)
+        element.removeEventListener('keydown', onKeyDown, true)
+      }
+      const onKeyDown = (event) => {
+        if (!event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && NAVIGATION_KEYS.has(event.key)) stop()
+      }
+      element.setAttribute('data-dun-automatic-focus', '')
+      element.addEventListener('blur', stop)
+      element.addEventListener('keydown', onKeyDown, true)
+      element.focus()
+      if (!element.matches(':focus')) stop()
+    }
+
     // ------------------------------------------------------------- store ----
 
     function createStore(initial) {
@@ -406,7 +431,9 @@ window.__ModuleLoader__.load({
 .dun-action-wrap[data-wide="false"] .dun-action { flex: 0 0 36px; width: 36px; padding: 0; justify-content: center; border-radius: 50%; }
 .dun-action:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dun-action-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dun-action-version { flex: none; margin-left: auto; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; white-space: nowrap; }
 .dun-action:focus-visible, .dun-close:focus-visible, .dun-button:focus-visible, .dun-summary:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: -2px; }
+[data-dun-automatic-focus]:focus, [data-dun-automatic-focus]:focus:focus-visible { outline: none; }
 
 .dun-layer { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px; pointer-events: auto; }
 .dun-mask { position: absolute; inset: 0; background: var(--dsw-alias-bg-mask-1); backdrop-filter: var(--dsw-mask-blur, blur(6px)); }
@@ -434,6 +461,7 @@ window.__ModuleLoader__.load({
 .dun-compare { margin: 12px 0 0; }
 .dun-empty { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: 13px; }
 .dun-state { margin: 8px 0 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; }
+.dun-refreshing { margin: 0 0 10px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
 .dun-error { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); }
 .dun-error-title { margin: 0; font-weight: 600; }
 .dun-error-text { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; }
@@ -502,18 +530,20 @@ window.__ModuleLoader__.load({
     function UpdateNotesAction({ wide, t, useUpdateNotes, openNotes }) {
       const state = useUpdateNotes((value) => value)
       if (!isUpdateOffered(state.update, state.connection)) return null
+      const offered = normalizeVersion(state.update.version)
       return h(React.Fragment, null,
         h(NotesStyles),
         h('div', { className: 'dun-action-wrap', 'data-wide': wide ? 'true' : 'false' },
           h('button', {
             type: 'button',
             className: 'dun-action',
-            'aria-label': t('action'),
-            title: wide ? undefined : t('action'),
+            'aria-label': offered ? `${t('action')} v${offered}` : t('action'),
+            title: wide ? undefined : `${t('action')} v${offered}`,
             onClick: openNotes,
           },
           h(NotesIcon, { size: wide ? 16 : 18 }),
-          wide ? h('span', { className: 'dun-action-label' }, t('action')) : null),
+          wide ? h('span', { className: 'dun-action-label' }, t('action')) : null,
+          wide && offered ? h('span', { className: 'dun-action-version' }, `v${offered}`) : null),
         ),
       )
     }
@@ -553,6 +583,7 @@ window.__ModuleLoader__.load({
       const localeSnapshot = useLocaleSnapshot((value) => value)
       const open = state.open === true
       const dialogRef = useRef(null)
+      const copyTimer = useRef(undefined)
       const titleId = useId()
       const [copied, setCopied] = useState(false)
 
@@ -566,15 +597,23 @@ window.__ModuleLoader__.load({
       const targetUrl = targetRelease ? targetRelease.htmlUrl : (target ? githubTagUrl(target) : `https://github.com/${REPO}/releases`)
 
       useEffect(() => {
-        if (!open) setCopied(false)
+        if (open) return
+        setCopied(false)
+        if (copyTimer.current !== undefined) {
+          clearTimeout(copyTimer.current)
+          copyTimer.current = undefined
+        }
       }, [open])
+
+      useEffect(() => () => {
+        if (copyTimer.current !== undefined) clearTimeout(copyTimer.current)
+      }, [])
 
       useEffect(() => {
         if (!open) return undefined
         const previousFocus = document.activeElement
         const node = dialogRef.current
-        const initial = node ? (node.querySelector('[data-dun-autofocus]') || node) : null
-        if (initial && typeof initial.focus === 'function') initial.focus()
+        focusWithoutRing(node)
         const onKeyDown = (event) => {
           if (event.key === 'Escape') {
             event.preventDefault()
@@ -591,7 +630,10 @@ window.__ModuleLoader__.load({
           }
           const first = focusable[0]
           const last = focusable[focusable.length - 1]
-          if (!node.contains(document.activeElement)) {
+          if (document.activeElement === node) {
+            event.preventDefault()
+            ;(event.shiftKey ? last : first).focus()
+          } else if (!node.contains(document.activeElement)) {
             event.preventDefault()
             first.focus()
           } else if (event.shiftKey && document.activeElement === first) {
@@ -605,16 +647,24 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKeyDown, true)
         return () => {
           document.removeEventListener('keydown', onKeyDown, true)
-          if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus()
+          focusWithoutRing(previousFocus)
         }
       }, [open, closeNotes])
 
       const copyVersion = useCallback(() => {
         if (!target) return
         const text = `v${target}`
+        const markCopied = () => {
+          setCopied(true)
+          if (copyTimer.current !== undefined) clearTimeout(copyTimer.current)
+          copyTimer.current = setTimeout(() => {
+            copyTimer.current = undefined
+            setCopied(false)
+          }, 2000)
+        }
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            navigator.clipboard.writeText(text).then(() => { setCopied(true) }, () => {})
+            navigator.clipboard.writeText(text).then(markCopied, () => {})
           }
         } catch (error) {
           // Clipboard access can be denied; the version stays visible in the header.
@@ -645,6 +695,9 @@ window.__ModuleLoader__.load({
         )
       } else {
         const children = []
+        if (state.refreshing) {
+          children.push(h('p', { key: 'refreshing', className: 'dun-refreshing', role: 'status' }, t('refreshing')))
+        }
         if (state.error) {
           children.push(h('div', { key: 'cached-warning', className: 'dun-warning-row', role: 'status' },
             h('span', null, t('cachedWarning')),
@@ -688,7 +741,7 @@ window.__ModuleLoader__.load({
         h(LinkAnchor, { className: 'dun-link', href: targetUrl, openLink }, t('viewOnGithub')),
         h('div', { className: 'dun-footer-actions' },
           target ? h('button', { type: 'button', className: 'dun-button', onClick: copyVersion }, copied ? t('copied') : t('copy')) : null,
-          h('button', { type: 'button', className: 'dun-button dun-button-primary', 'data-dun-autofocus': '', onClick: closeNotes }, t('close')),
+          h('button', { type: 'button', className: 'dun-button dun-button-primary', onClick: closeNotes }, t('close')),
         ),
       )
 
@@ -702,6 +755,7 @@ window.__ModuleLoader__.load({
             role: 'dialog',
             'aria-modal': 'true',
             'aria-labelledby': titleId,
+            'aria-busy': state.status === 'loading' || state.refreshing ? 'true' : undefined,
             tabIndex: -1,
           }, header, h('div', { className: 'dun-body' }, body), footer),
         ),

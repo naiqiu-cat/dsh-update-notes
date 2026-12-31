@@ -1,6 +1,6 @@
 {
   "name": "dsh-update-notes",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Adds a Version details action at the DSH sidebar foot and shows the offered version's release notes in a dialog.",
   "type": "module",
   "license": "MIT",
