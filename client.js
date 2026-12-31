@@ -377,20 +377,30 @@ window.__ModuleLoader__.load({
 
     /**
      * Focus an automatic target (dialog open, focus return on close) without the outline.
-     * Keyboard navigation or blur ends the suppression, matching the host's own modal layer.
+     * Keyboard navigation or a focus move inside the page ends the suppression; leaving the
+     * window keeps it so restoring the window still shows no ring, like the host's modal layer.
      */
     function focusWithoutRing(element) {
       if (!element || typeof element.focus !== 'function') return
       const stop = () => {
         element.removeAttribute('data-dun-automatic-focus')
-        element.removeEventListener('blur', stop)
+        element.removeEventListener('blur', onBlur)
         element.removeEventListener('keydown', onKeyDown, true)
+      }
+      const onBlur = () => {
+        // Minimizing or switching away from the window blurs the focused control
+        // while the document loses focus. Keep the suppression across that so
+        // restoring the window does not paint a ring on automatic focus; a focus
+        // move inside the page releases it as usual.
+        setTimeout(() => {
+          if (typeof document === 'undefined' || document.hasFocus()) stop()
+        }, 0)
       }
       const onKeyDown = (event) => {
         if (!event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && NAVIGATION_KEYS.has(event.key)) stop()
       }
       element.setAttribute('data-dun-automatic-focus', '')
-      element.addEventListener('blur', stop)
+      element.addEventListener('blur', onBlur)
       element.addEventListener('keydown', onKeyDown, true)
       element.focus()
       if (!element.matches(':focus')) stop()

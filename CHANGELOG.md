@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Restoring focus after closing the dialog no longer shows a focus ring when the window is minimized and restored; keyboard navigation or a focus move inside the page still reveals the ring as usual.
+
 ## 0.1.1
 
 - The sidebar action shows the offered version on its right in the wide sidebar, and its accessible name includes the version.
