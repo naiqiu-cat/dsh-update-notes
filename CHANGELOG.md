@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- The sidebar action is now always shown on Desktop (“版本与更新 / Version & updates”) with a monitor icon; its right side shows the offered version when one is known, otherwise the installed version.
+- The dialog gains an update bar. **Check for updates** reads the official update feed for the active channel through a new host-half route and reports “Up to date” or “New version vX is available”. **Start update** runs the same desktop update action as the native prompt, follows download / verify / restart states, and offers **Install and restart** when the update is ready.
+- Release notes now show the installed version's notes when there is no update, and the offered version's notes (with intermediate releases) when there is one.
+- Adds version comparison, target selection and feed-file parsing with tests; updates the READMEs, dialog screenshot, plugin icon and metadata.
+
 ## 0.1.2
 
 - Restoring focus after closing the dialog no longer shows a focus ring when the window is minimized and restored; keyboard navigation or a focus move inside the page still reveals the ring as usual.

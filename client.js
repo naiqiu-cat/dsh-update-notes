@@ -2,12 +2,12 @@
  * dsh-update-notes — browser half.
  *
  * Mounts two slot entries:
- *  - sidebar.footer.action: a "版本详情" action shown while the desktop update
- *    bridge reports an offered version.
- *  - shell.overlay: the dialog that renders that version's release notes.
+ *  - sidebar.footer.action: an always-on "版本与更新" action on Desktop.
+ *  - shell.overlay: the dialog with update check, update start and release notes.
  *
  * Release notes come from the public GitHub releases of deepseek-ai/deepseek-harness
- * and are cached in localStorage (ETag + 30 minute TTL).
+ * and are cached in localStorage (ETag + 30 minute TTL). The update check reads the
+ * official Desktop update feed through the Host half of this bundle.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-update-notes',
@@ -28,16 +28,28 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ copy ----
 
     const zh = {
-      action: '版本详情',
-      title: '版本详情',
+      action: '版本与更新',
+      title: '版本与更新',
       close: '关闭',
-      closeDialog: '关闭版本详情',
+      closeDialog: '关闭版本与更新',
       current: '当前版本',
       target: '目标版本',
       prerelease: '预发布',
       published: '发布于 {date}',
       loading: '正在获取版本说明…',
       refreshing: '正在刷新…',
+      check: '检查更新',
+      checking: '正在检查更新…',
+      upToDate: '已是最新版',
+      available: '发现新版本 {version}',
+      checkFailed: '检查更新失败，请稍后重试。',
+      startUpdate: '开始更新',
+      installRestart: '安装并重启',
+      downloading: '正在下载更新… {percent}%',
+      verifying: '正在校验更新文件…',
+      installing: '正在准备重启…',
+      updateReady: '更新已就绪',
+      updateError: '上次更新失败，可以重试。',
       errorTitle: '没能获取版本说明',
       errorRate: 'GitHub API 请求次数已达上限，请稍后再试。',
       errorNetwork: '无法连接 GitHub，请检查网络或代理。',
@@ -56,16 +68,28 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
-      action: 'Version details',
-      title: 'Version details',
+      action: 'Version & updates',
+      title: 'Version & updates',
       close: 'Close',
-      closeDialog: 'Close version details',
+      closeDialog: 'Close version and update details',
       current: 'Installed',
       target: 'Available',
       prerelease: 'Pre-release',
       published: 'Published {date}',
       loading: 'Loading release notes…',
       refreshing: 'Refreshing…',
+      check: 'Check for updates',
+      checking: 'Checking for updates…',
+      upToDate: 'Up to date',
+      available: 'New version {version}',
+      checkFailed: 'Could not check for updates. Try again.',
+      startUpdate: 'Start update',
+      installRestart: 'Install and restart',
+      downloading: 'Downloading update… {percent}%',
+      verifying: 'Verifying the update…',
+      installing: 'Preparing to restart…',
+      updateReady: 'Update ready',
+      updateError: 'The last update failed. You can try again.',
       errorTitle: 'Could not load release notes',
       errorRate: 'GitHub API rate limit reached. Try again later.',
       errorNetwork: 'Could not reach GitHub. Check your network or proxy.',
@@ -152,6 +176,77 @@ window.__ModuleLoader__.load({
       if (!OFFER_PHASES.has(update.phase)) return false
       if ((connection === 'disconnected' || connection === 'connecting') && update.phase !== 'installing') return false
       return true
+    }
+
+    function parseSemver(value) {
+      const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(value == null ? '' : value).trim())
+      if (!match) return undefined
+      return {
+        major: Number(match[1]),
+        minor: Number(match[2]),
+        patch: Number(match[3]),
+        pre: match[4] ? match[4].split('.') : [],
+      }
+    }
+
+    /** Compare two semantic versions; undefined when either is not a semantic version. */
+    function compareVersions(left, right) {
+      const a = parseSemver(normalizeVersion(left))
+      const b = parseSemver(normalizeVersion(right))
+      if (!a || !b) return undefined
+      for (const key of ['major', 'minor', 'patch']) {
+        if (a[key] !== b[key]) return a[key] > b[key] ? 1 : -1
+      }
+      if (a.pre.length === 0 && b.pre.length === 0) return 0
+      if (a.pre.length === 0) return 1
+      if (b.pre.length === 0) return -1
+      const length = Math.max(a.pre.length, b.pre.length)
+      for (let i = 0; i < length; i++) {
+        const x = a.pre[i]
+        const y = b.pre[i]
+        if (x === undefined) return -1
+        if (y === undefined) return 1
+        const xNumeric = /^\d+$/.test(x)
+        const yNumeric = /^\d+$/.test(y)
+        if (xNumeric && yNumeric) {
+          if (Number(x) !== Number(y)) return Number(x) > Number(y) ? 1 : -1
+        } else if (xNumeric !== yNumeric) {
+          return xNumeric ? -1 : 1
+        } else if (x !== y) {
+          return x > y ? 1 : -1
+        }
+      }
+      return 0
+    }
+
+    /** The offered version while the update bridge reports one, normalized. */
+    function offeredVersion(update, connection) {
+      return isUpdateOffered(update, connection) ? normalizeVersion(update.version) : ''
+    }
+
+    /**
+     * The newest known version newer than the installed one: the offered version from
+     * the update bridge, the checked version from the official feed, or both.
+     */
+    function latestKnownTarget(update, connection, check, currentVersion) {
+      const current = normalizeVersion(currentVersion)
+      const candidates = [offeredVersion(update, connection)]
+      if (check && check.status === 'done' && typeof check.version === 'string') candidates.push(normalizeVersion(check.version))
+      let best = ''
+      for (const candidate of candidates) {
+        if (!candidate) continue
+        if (current) {
+          const order = compareVersions(candidate, current)
+          if (order === undefined || order <= 0) continue
+        }
+        if (!best) {
+          best = candidate
+        } else {
+          const order = compareVersions(candidate, best)
+          if (order !== undefined && order > 0) best = candidate
+        }
+      }
+      return best
     }
 
     function stripInline(text) {
@@ -472,6 +567,8 @@ window.__ModuleLoader__.load({
 .dun-empty { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: 13px; }
 .dun-state { margin: 8px 0 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; }
 .dun-refreshing { margin: 0 0 10px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
+.dun-update-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: 0 0 14px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); }
+.dun-update-status { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; }
 .dun-error { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); }
 .dun-error-title { margin: 0; font-weight: 600; }
 .dun-error-text { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; }
@@ -492,6 +589,8 @@ window.__ModuleLoader__.load({
 .dun-footer-actions { display: flex; gap: 8px; margin-left: auto; }
 .dun-button { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 12px; box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 10px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; text-decoration: none; cursor: pointer; }
 .dun-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dun-button:disabled { opacity: 0.5; cursor: default; }
+.dun-button:disabled:hover { background: transparent; }
 .dun-button-primary { border-color: transparent; background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
 .dun-button-primary:hover { background: var(--dsw-alias-button-primary-hover); }
 @keyframes dun-fade { from { opacity: 0; } to { opacity: 1; } }
@@ -504,8 +603,8 @@ window.__ModuleLoader__.load({
 
     function NotesIcon({ size }) {
       return h('svg', { viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': 'true', fill: 'none' },
-        h('path', { d: 'M4 1.9h4.9L12.4 5.3v8.6c0 .5-.4.9-.9.9H4a.9.9 0 0 1-.9-.9V2.8c0-.5.4-.9.9-.9Z', stroke: 'currentColor', strokeWidth: 1.25, strokeLinejoin: 'round' }),
-        h('path', { d: 'M8.7 2.1v3.4h3.5M5.3 7.6h5.2M5.3 10h5.2', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('rect', { x: 1.75, y: 2.25, width: 12.5, height: 8.5, rx: 1.6, stroke: 'currentColor', strokeWidth: 1.25 }),
+        h('path', { d: 'M5.5 13.25h5M8 10.75v2.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round' }),
       )
     }
 
@@ -539,21 +638,23 @@ window.__ModuleLoader__.load({
 
     function UpdateNotesAction({ wide, t, useUpdateNotes, openNotes }) {
       const state = useUpdateNotes((value) => value)
-      if (!isUpdateOffered(state.update, state.connection)) return null
-      const offered = normalizeVersion(state.update.version)
+      if (!state.desktop) return null
+      const current = normalizeVersion(state.currentVersion)
+      const target = latestKnownTarget(state.update, state.connection, state.check, current)
+      const shown = target || current
       return h(React.Fragment, null,
         h(NotesStyles),
         h('div', { className: 'dun-action-wrap', 'data-wide': wide ? 'true' : 'false' },
           h('button', {
             type: 'button',
             className: 'dun-action',
-            'aria-label': offered ? `${t('action')} v${offered}` : t('action'),
-            title: wide ? undefined : `${t('action')} v${offered}`,
+            'aria-label': shown ? `${t('action')} v${shown}` : t('action'),
+            title: wide ? undefined : shown ? `${t('action')} v${shown}` : t('action'),
             onClick: openNotes,
           },
           h(NotesIcon, { size: wide ? 16 : 18 }),
           wide ? h('span', { className: 'dun-action-label' }, t('action')) : null,
-          wide && offered ? h('span', { className: 'dun-action-version' }, `v${offered}`) : null),
+          wide && shown ? h('span', { className: 'dun-action-version' }, `v${shown}`) : null),
         ),
       )
     }
@@ -588,7 +689,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function UpdateNotesOverlay({ t, useUpdateNotes, useLocaleSnapshot, closeNotes, retryNotes, openLink }) {
+    function UpdateNotesOverlay({ t, useUpdateNotes, useLocaleSnapshot, closeNotes, retryNotes, openLink, checkUpdates, startUpdate }) {
       const state = useUpdateNotes((value) => value)
       const localeSnapshot = useLocaleSnapshot((value) => value)
       const open = state.open === true
@@ -598,13 +699,38 @@ window.__ModuleLoader__.load({
       const [copied, setCopied] = useState(false)
 
       const current = normalizeVersion(state.currentVersion)
-      const target = normalizeVersion(state.targetVersion)
+      const check = state.check || { status: 'idle' }
+      const target = latestKnownTarget(state.update, state.connection, check, current)
+      const showingTarget = target !== ''
+      const display = target || current
       const releases = state.releases || []
-      const range = useMemo(() => buildRange(releases, target, current), [releases, target, current])
-      const targetRelease = range.target
+      const range = useMemo(() => buildRange(releases, display, current), [releases, display, current])
+      const displayRelease = range.target
       const activeLocale = localeSnapshot && typeof localeSnapshot.active === 'string' ? localeSnapshot.active.toLowerCase() : 'zh'
       const notesLanguage = activeLocale.startsWith('zh') ? 'zh' : 'en'
-      const targetUrl = targetRelease ? targetRelease.htmlUrl : (target ? githubTagUrl(target) : `https://github.com/${REPO}/releases`)
+      const displayUrl = displayRelease ? displayRelease.htmlUrl : (display ? githubTagUrl(display) : `https://github.com/${REPO}/releases`)
+
+      const phase = state.update && typeof state.update.phase === 'string' ? state.update.phase : 'idle'
+      const percent = state.update && typeof state.update.percent === 'number' ? Math.round(state.update.percent) : 0
+      const busy = phase === 'downloading' || phase === 'verifying' || phase === 'installing'
+      const checking = check.status === 'checking'
+      const checkDisabled = busy || checking || phase === 'checking'
+      let statusText = ''
+      if (phase === 'downloading') statusText = t('downloading', { percent })
+      else if (phase === 'verifying') statusText = t('verifying')
+      else if (phase === 'installing') statusText = t('installing')
+      else if (phase === 'checking' || checking) statusText = t('checking')
+      else if (phase === 'ready') statusText = t('updateReady')
+      else if (check.status === 'error') statusText = t('checkFailed')
+      else if (showingTarget) statusText = t('available', { version: `v${target}` })
+      else if (check.status === 'done') statusText = t('upToDate')
+      else if (phase === 'error') statusText = t('updateError')
+      let primary = null
+      if (phase === 'ready') primary = { label: t('installRestart'), run: startUpdate }
+      else if (!busy && phase !== 'checking') {
+        if (showingTarget) primary = { label: t('startUpdate'), run: startUpdate }
+        else if (phase === 'error') primary = { label: t('retry'), run: startUpdate }
+      }
 
       useEffect(() => {
         if (open) return
@@ -662,8 +788,8 @@ window.__ModuleLoader__.load({
       }, [open, closeNotes])
 
       const copyVersion = useCallback(() => {
-        if (!target) return
-        const text = `v${target}`
+        if (!display) return
+        const text = `v${display}`
         const markCopied = () => {
           setCopied(true)
           if (copyTimer.current !== undefined) clearTimeout(copyTimer.current)
@@ -679,28 +805,35 @@ window.__ModuleLoader__.load({
         } catch (error) {
           // Clipboard access can be denied; the version stays visible in the header.
         }
-      }, [target])
+      }, [display])
 
       if (!open) return null
 
-      let body
-      if ((state.status === 'loading' || state.refreshing) && !targetRelease) {
-        body = h('p', { className: 'dun-state', role: 'status' }, t('loading'))
-      } else if (state.status === 'error' || (!targetRelease && state.error)) {
-        body = h('div', { className: 'dun-error', role: 'alert' },
+      const checkLabel = checking || phase === 'checking' ? t('checking') : t('check')
+      const bar = h('div', { className: 'dun-update-bar' },
+        h('button', { type: 'button', className: 'dun-button', onClick: checkUpdates, disabled: checkDisabled }, checkLabel),
+        h('span', { className: 'dun-update-status', role: 'status' }, statusText),
+        primary ? h('button', { type: 'button', className: 'dun-button dun-button-primary', onClick: primary.run }, primary.label) : null,
+      )
+
+      let notes
+      if ((state.status === 'loading' || state.refreshing) && !displayRelease) {
+        notes = h('p', { className: 'dun-state', role: 'status' }, t('loading'))
+      } else if (state.status === 'error' || (!displayRelease && state.error)) {
+        notes = h('div', { className: 'dun-error', role: 'alert' },
           h('p', { className: 'dun-error-title' }, t('errorTitle')),
           h('p', { className: 'dun-error-text' }, errorText(t, state.error)),
           h('div', { className: 'dun-actions' },
             h('button', { type: 'button', className: 'dun-button', onClick: retryNotes }, t('retry')),
-            h(LinkAnchor, { className: 'dun-button', href: targetUrl, openLink }, t('viewOnGithub')),
+            h(LinkAnchor, { className: 'dun-button', href: displayUrl, openLink }, t('viewOnGithub')),
           ),
         )
-      } else if (!targetRelease) {
-        body = h('div', { className: 'dun-error' },
-          h('p', { className: 'dun-error-text' }, t('missing', { version: target ? `v${target}` : '' })),
+      } else if (!displayRelease) {
+        notes = h('div', { className: 'dun-error' },
+          h('p', { className: 'dun-error-text' }, t('missing', { version: display ? `v${display}` : '' })),
           h('div', { className: 'dun-actions' },
             h('button', { type: 'button', className: 'dun-button', onClick: retryNotes }, t('retry')),
-            h(LinkAnchor, { className: 'dun-button', href: targetUrl, openLink }, t('viewOnGithub')),
+            h(LinkAnchor, { className: 'dun-button', href: displayUrl, openLink }, t('viewOnGithub')),
           ),
         )
       } else {
@@ -713,34 +846,35 @@ window.__ModuleLoader__.load({
             h('span', null, t('cachedWarning')),
             h('button', { type: 'button', className: 'dun-link-button', onClick: retryNotes }, t('retry'))))
         }
-        if (current && current !== target && range.currentFound && range.relation === 'newer') {
+        if (showingTarget && current && current !== target && range.currentFound && range.relation === 'newer') {
           children.push(h('p', { key: 'range', className: 'dun-range' },
             range.between.length > 0
               ? t('range', { current: `v${current}`, target: `v${target}`, count: range.between.length })
               : t('rangeSame', { target: `v${target}` })))
         }
-        children.push(h(ReleaseBody, { key: 'target-notes', t, release: targetRelease, language: notesLanguage, openLink }))
-        if (range.between.length > 0) {
+        children.push(h(ReleaseBody, { key: 'target-notes', t, release: displayRelease, language: notesLanguage, openLink }))
+        if (showingTarget && range.between.length > 0) {
           children.push(h('h3', { key: 'between-title', className: 'dun-subheading' }, `${t('between')} · ${range.between.length}`))
           for (const release of range.between) {
             children.push(h(CollapsedRelease, { key: release.tag, t, release, language: notesLanguage, openLink }))
           }
         }
-        body = h('div', null, children)
+        notes = h('div', null, children)
       }
+      const body = h(React.Fragment, null, bar, notes)
 
       const header = h('div', { className: 'dun-header' },
         h('div', { style: { minWidth: 0 } },
           h('h2', { id: titleId, className: 'dun-heading' }, t('title')),
-          target
+          display
             ? h('div', { className: 'dun-version-line' },
-              h('span', { className: 'dun-version' }, `v${target}`),
-              targetRelease && targetRelease.prerelease ? h('span', { className: 'dun-badge' }, t('prerelease')) : null,
-              targetRelease && targetRelease.publishedAt
-                ? h('span', { className: 'dun-date' }, t('published', { date: formatDate(targetRelease.publishedAt) }))
+              h('span', { className: 'dun-version' }, `v${display}`),
+              displayRelease && displayRelease.prerelease ? h('span', { className: 'dun-badge' }, t('prerelease')) : null,
+              displayRelease && displayRelease.publishedAt
+                ? h('span', { className: 'dun-date' }, t('published', { date: formatDate(displayRelease.publishedAt) }))
                 : null)
             : null,
-          current && target && current !== target
+          showingTarget && current && current !== target
             ? h('p', { className: 'dun-sub' }, `${t('current')} v${current} \u2192 ${t('target')} v${target}`)
             : null,
         ),
@@ -748,9 +882,9 @@ window.__ModuleLoader__.load({
       )
 
       const footer = h('div', { className: 'dun-footer' },
-        h(LinkAnchor, { className: 'dun-link', href: targetUrl, openLink }, t('viewOnGithub')),
+        h(LinkAnchor, { className: 'dun-link', href: displayUrl, openLink }, t('viewOnGithub')),
         h('div', { className: 'dun-footer-actions' },
-          target ? h('button', { type: 'button', className: 'dun-button', onClick: copyVersion }, copied ? t('copied') : t('copy')) : null,
+          display ? h('button', { type: 'button', className: 'dun-button', onClick: copyVersion }, copied ? t('copied') : t('copy')) : null,
           h('button', { type: 'button', className: 'dun-button dun-button-primary', onClick: closeNotes }, t('close')),
         ),
       )
@@ -765,7 +899,7 @@ window.__ModuleLoader__.load({
             role: 'dialog',
             'aria-modal': 'true',
             'aria-labelledby': titleId,
-            'aria-busy': state.status === 'loading' || state.refreshing ? 'true' : undefined,
+            'aria-busy': state.status === 'loading' || state.refreshing || checking ? 'true' : undefined,
             tabIndex: -1,
           }, header, h('div', { className: 'dun-body' }, body), footer),
         ),
@@ -777,11 +911,13 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-update-notes: dictionaries')
 
+      const bridge = readDesktopUpdates()
       const store = createStore({
+        desktop: bridge !== undefined,
         update: undefined,
         connection: undefined,
+        check: { status: 'idle' },
         open: false,
-        targetVersion: undefined,
         currentVersion: readClientVersion(),
         releases: undefined,
         etag: undefined,
@@ -793,8 +929,6 @@ window.__ModuleLoader__.load({
 
       let active = true
       let requestSeq = 0
-
-      const bridge = readDesktopUpdates()
       let stopUpdates
       if (bridge) {
         try {
@@ -869,18 +1003,16 @@ window.__ModuleLoader__.load({
 
       function openNotes() {
         const snapshot = store.getSnapshot()
-        const offered = snapshot.update && typeof snapshot.update.version === 'string' && snapshot.update.version !== ''
-          ? snapshot.update.version
-          : undefined
-        if (!offered) return
         const cached = readCache()
         const hasCache = !!cached && Array.isArray(cached.releases) && cached.releases.length > 0
         const fresh = hasCache && Date.now() - cached.fetchedAt < TTL
-        const targetPresent = hasCache && cached.releases.some((release) => normalizeVersion(release.version) === normalizeVersion(offered))
+        const currentVersion = readClientVersion() || snapshot.currentVersion
+        const target = latestKnownTarget(snapshot.update, snapshot.connection, snapshot.check, currentVersion)
+        const wanted = target || normalizeVersion(currentVersion)
+        const wantedPresent = hasCache && wanted !== '' && cached.releases.some((release) => normalizeVersion(release.version) === wanted)
         store.set({
           open: true,
-          targetVersion: offered,
-          currentVersion: readClientVersion() || snapshot.currentVersion,
+          currentVersion,
           releases: hasCache ? cached.releases : undefined,
           etag: cached ? cached.etag : undefined,
           fetchedAt: cached ? cached.fetchedAt : 0,
@@ -888,7 +1020,7 @@ window.__ModuleLoader__.load({
           error: undefined,
           refreshing: false,
         })
-        if (!fresh || !targetPresent) void refresh(offered)
+        if (!fresh || !wantedPresent) void refresh(wanted)
       }
 
       function closeNotes() {
@@ -897,7 +1029,60 @@ window.__ModuleLoader__.load({
 
       function retryNotes() {
         const snapshot = store.getSnapshot()
-        if (snapshot.targetVersion) void refresh(snapshot.targetVersion)
+        const target = latestKnownTarget(snapshot.update, snapshot.connection, snapshot.check, snapshot.currentVersion)
+        const wanted = target || normalizeVersion(readClientVersion() || snapshot.currentVersion)
+        if (wanted) void refresh(wanted)
+      }
+
+      let checkSeq = 0
+      async function checkUpdates() {
+        const seq = ++checkSeq
+        store.set({ check: { ...store.getSnapshot().check, status: 'checking', error: undefined } })
+        let channel = 'stable'
+        try {
+          const channels = bridge && bridge.channels
+          if (channels && typeof channels.get === 'function') {
+            const info = await channels.get()
+            if (info && typeof info.channel === 'string' && ['stable', 'develop', 'nightly'].includes(info.channel)) channel = info.channel
+          }
+        } catch (error) {
+          // Fall back to the default channel below.
+        }
+        try {
+          const response = await fetch(`/dsh-update-notes/check?channel=${encodeURIComponent(channel)}`, {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+          })
+          if (!response.ok) throw Object.assign(new Error('check failed'), { kind: 'http', status: response.status })
+          let data
+          try {
+            data = await response.json()
+          } catch (error) {
+            throw Object.assign(new Error('check failed'), { kind: 'format' })
+          }
+          if (!data || data.ok !== true || typeof data.version !== 'string' || data.version === '') {
+            throw Object.assign(new Error('check failed'), { kind: 'format' })
+          }
+          if (seq !== checkSeq) return
+          const current = normalizeVersion(readClientVersion() || store.getSnapshot().currentVersion)
+          const candidate = normalizeVersion(data.version)
+          const order = compareVersions(candidate, current)
+          const newer = order === undefined ? candidate !== '' && current === '' : order > 0
+          store.set({ check: { status: 'done', version: candidate, newer, channel, checkedAt: Date.now(), error: undefined } })
+          if (newer) void refresh(candidate)
+        } catch (error) {
+          if (seq !== checkSeq) return
+          store.set({ check: { status: 'error', version: undefined, newer: false, channel, checkedAt: Date.now(), error: classifyError(error) } })
+        }
+      }
+
+      function startUpdate() {
+        if (!bridge || typeof bridge.open !== 'function') return
+        try {
+          Promise.resolve(bridge.open()).catch(() => {})
+        } catch (error) {
+          console.error('[dsh-update-notes] cannot start the desktop update', error)
+        }
       }
 
       function openLink(url) {
@@ -926,6 +1111,8 @@ window.__ModuleLoader__.load({
         closeNotes,
         retryNotes,
         openLink,
+        checkUpdates,
+        startUpdate,
       })
 
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
@@ -950,6 +1137,8 @@ window.__ModuleLoader__.load({
       apply,
       __test: {
         normalizeVersion,
+        compareVersions,
+        latestKnownTarget,
         mapRelease,
         buildRange,
         parseReleaseBody,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { parseFeedDate, parseFeedVersion } from '../index.js'
 
 const clientPath = fileURLToPath(new URL('../client.js', import.meta.url))
 let definition
@@ -19,7 +20,7 @@ const moduleExports = definition.factory((name) => {
   if (name === 'react') return { createElement() { return null } }
   throw new Error(`unexpected require: ${name}`)
 })
-const { normalizeVersion, mapRelease, buildRange, parseReleaseBody, isUpdateOffered } = moduleExports.__test
+const { normalizeVersion, mapRelease, buildRange, parseReleaseBody, isUpdateOffered, compareVersions, latestKnownTarget } = moduleExports.__test
 
 assert.equal(normalizeVersion('dsh-v0.4.0-alpha.3'), '0.4.0-alpha.3')
 assert.equal(normalizeVersion('v1.2.3'), '1.2.3')
@@ -119,6 +120,24 @@ assert.equal(isUpdateOffered({ phase: 'available' }, 'connected'), false)
 assert.equal(isUpdateOffered({ phase: 'available', version: '0.4.0' }, 'disconnected'), false)
 assert.equal(isUpdateOffered({ phase: 'installing', version: '0.4.0' }, 'disconnected'), true)
 
+assert.equal(compareVersions('0.4.0-rc.2', '0.3.0-rc.4'), 1)
+assert.equal(compareVersions('0.4.0-rc.2', '0.4.0'), -1)
+assert.equal(compareVersions('0.4.0', '0.4.0-rc.2'), 1)
+assert.equal(compareVersions('0.4.0-alpha.10', '0.4.0-alpha.2'), 1)
+assert.equal(compareVersions('0.4.0-alpha.2', '0.4.0-beta.1'), -1)
+assert.equal(compareVersions('1.2.3+build', '1.2.3'), 0)
+assert.equal(compareVersions('not-a-version', '1.2.3'), undefined)
+
+assert.equal(latestKnownTarget({ phase: 'available', version: '0.4.0-rc.2' }, 'connected', { status: 'idle' }, '0.3.0-rc.4'), '0.4.0-rc.2')
+assert.equal(latestKnownTarget(undefined, 'connected', { status: 'done', version: '0.3.0-rc.4' }, '0.3.0-rc.4'), '')
+assert.equal(latestKnownTarget({ phase: 'available', version: '0.4.0-rc.2' }, 'connected', { status: 'done', version: '0.4.1-alpha.1' }, '0.3.0-rc.4'), '0.4.1-alpha.1')
+assert.equal(latestKnownTarget({ phase: 'idle', version: '0.4.0-rc.2' }, 'connected', { status: 'idle' }, '0.3.0-rc.4'), '')
+
+assert.equal(parseFeedVersion('version: 0.4.1-alpha.1\nfiles:\n'), '0.4.1-alpha.1')
+assert.equal(parseFeedVersion("version: '0.4.0'\n"), '0.4.0')
+assert.equal(parseFeedVersion('files:\n'), undefined)
+assert.equal(parseFeedDate("releaseDate: '2026-12-29T11:17:30.719Z'\n"), '2026-12-29T11:17:30.719Z')
+
 // Bundle manifest and shipped resources.
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 assert.equal(pkg.name, 'dsh-update-notes')
@@ -135,7 +154,7 @@ for (const file of [
 ]) {
   assert.ok(existsSync(new URL(`../${file}`, import.meta.url)), `missing ${file}`)
 }
-for (const [locale, title] of [['zh', '版本详情'], ['en', 'Version details']]) {
+for (const [locale, title] of [['zh', '版本与更新'], ['en', 'Version & updates']]) {
   const meta = JSON.parse(readFileSync(new URL(`../locale/${locale}.json`, import.meta.url), 'utf8')).meta
   assert.equal(meta.title, title)
   assert.ok(typeof meta.description === 'string' && meta.description.length > 20)
